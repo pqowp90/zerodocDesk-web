@@ -278,7 +278,13 @@ if (sock.readyState !== 1 || !dc || dc.readyState !== 'open') return;
 clearTimeout(probeTimer);
 const before = heard;
 sock.send('{"t":"ping"}');
-probeTimer = setTimeout(() => { if (heard === before) fin('lost'); }, 3000);
+let queued = dc.bufferedAmount;
+const judge = () => {
+if (heard !== before || sock.readyState !== 1) return;
+if (dc.bufferedAmount < queued) { queued = dc.bufferedAmount; probeTimer = setTimeout(judge, 3000); return; }
+fin('lost');
+};
+probeTimer = setTimeout(judge, 3000);
 };
 (async () => {
 status('연결 준비 중… (데스크탑 찾는 중)');
