@@ -14,25 +14,19 @@ desk: null,
 installPrompt: null,
 sock: null,
 pending: [],
-take() {
-const s = boot.sock;
-boot.sock = null;
-if (!s || s.readyState !== 1) return null;
-s.taken = true;
-s.replay = () => { for (const e of boot.pending.splice(0)) s.onmessage && s.onmessage(e); };
-return s;
-},
 forget(pub) {
 saveDesks(desks().filter((d) => d.pub !== pub));
 try { if (JSON.parse(load('zd-desk') || 'null')?.pub === pub) store('zd-desk', null); } catch {}
 },
 onWebui: null,
-push: true,
 openTab: null,
-onOpen: null,
 };
-window.ZDBOOT = boot;
-addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); boot.installPrompt = e; });
+addEventListener('beforeinstallprompt', (e) => {
+e.preventDefault();
+boot.installPrompt = e;
+toFrame({ zd: 'install', on: true });
+});
+addEventListener('appinstalled', () => { boot.installPrompt = null; toFrame({ zd: 'install', on: false }); });
 if ('serviceWorker' in navigator && isSecureContext) {
 navigator.serviceWorker.register('sw.js').catch(() => {});
 navigator.serviceWorker.addEventListener('message', (e) => {
@@ -187,62 +181,327 @@ return e.message;
 useDesk({ pub: d, url, name });
 return '';
 }
-const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-const text = (b64) => new TextDecoder().decode(bytes(b64));
-async function readCache(hash) {
+async function readCache(pub, hash) {
 if (!hash) return null;
 try {
-const r = await (await caches.open(CACHE)).match(`__webui/${hash}`);
+const r = await (await caches.open(CACHE)).match(`__webui/${pub}/${hash}`);
 return r ? await r.json() : null;
 } catch {
 return null;
 }
 }
-async function writeCache(hash, files) {
+async function writeCache(pub, hash, files) {
 try {
 const c = await caches.open(CACHE);
-await c.put(`__webui/${hash}`, new Response(JSON.stringify(files), { headers: { 'content-type': 'application/json' } }));
-const keep = new Set(desks().map((d) => load(`zd-webui-${d.pub}`)).concat(hash));
+await c.put(`__webui/${pub}/${hash}`, new Response(JSON.stringify(files), { headers: { 'content-type': 'application/json' } }));
+const keep = new Set(desks().map((d) => `${d.pub}/${load(`zd-webui-${d.pub}`)}`).concat(`${pub}/${hash}`));
 for (const r of await c.keys()) if (!keep.has(r.url.split('/__webui/')[1])) await c.delete(r);
 } catch {}
 }
+const UI = 'zdui:';
+const mine = (k) => /^(zd-sk|zd-desks?|zd-accounts|zd-token|zd-webui-.*|zd-ice-.*|zdui.*)$/.test(k);
+function screenStore() {
+const out = {};
+try {
+if (!localStorage.getItem('zdui-moved')) {
+for (let i = 0; i < localStorage.length; i++) {
+const k = localStorage.key(i);
+if (k && !mine(k) && localStorage.getItem(UI + k) === null) localStorage.setItem(UI + k, localStorage.getItem(k));
+}
+localStorage.setItem('zdui-moved', '1');
+}
+for (let i = 0; i < localStorage.length; i++) {
+const k = localStorage.key(i);
+if (k && k.startsWith(UI)) out[k.slice(UI.length)] = localStorage.getItem(k);
+}
+} catch {}
+return out;
+}
+function screenWrite(k, v) {
+if (typeof k !== 'string' || !k || k.length > 200 || (v !== null && typeof v !== 'string')) return;
+if (k === 'zd-desk' || k === 'zd-sk') return;
+store(UI + k, v);
+if (k === 'zd-theme') store('zd-theme', v);
+}
 function receiver(done) {
-const parts = {};
+const parts = new Map();
 return (m) => {
+if (typeof m.hash !== 'string') return;
 if (m.same) return done(m.hash, null);
 if (m.done) {
-const files = {};
-for (const [p, a] of Object.entries(parts)) files[p] = a.join('');
+const files = Object.create(null);
+for (const [p, a] of parts) files[p] = a.join('');
 return done(m.hash, files);
 }
-(parts[m.path] ||= []).push(m.d);
+if (typeof m.path !== 'string' || typeof m.d !== 'string') return;
+if (!parts.has(m.path)) parts.set(m.path, []);
+parts.get(m.path).push(m.d);
 };
 }
-async function run(files) {
-const doc = new DOMParser().parseFromString(text(files['index.html']), 'text/html');
-const type = (p) => (p.endsWith('.css') ? 'text/css' : p.endsWith('.js') ? 'text/javascript' : 'application/octet-stream');
-const scripts = [...doc.querySelectorAll('script')].map((s) => { s.remove(); return s.getAttribute('src'); });
-const styles = [...doc.querySelectorAll('link[rel=stylesheet]')].map((l) => l.getAttribute('href'));
-$('#loader-css')?.remove();
-for (const p of styles) if (files[p]) document.head.append(Object.assign(document.createElement('style'), { textContent: text(files[p]) }));
-document.body.replaceWith(document.importNode(doc.body, true));
-for (const p of scripts) {
-if (!p || !files[p]) continue;
-await new Promise((res, rej) => {
-const s = document.createElement('script');
-s.src = URL.createObjectURL(new Blob([bytes(files[p])], { type: type(p) }));
-s.async = false;
-s.onload = res;
-s.onerror = () => rej(new Error(`${p}을(를) 실행하지 못했어요`));
-document.body.append(s);
+const hex = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('');
+let port = null;
+let toPort = [];
+const socks = new Map();
+function toFrame(m, transfer) {
+if (port) port.postMessage(m, transfer || []);
+else if (toPort) toPort.push([m, transfer]);
+}
+function adopt(id, s, d) {
+const c = { s, acked: 0, timer: 0 };
+socks.set(id, c);
+const at = () => performance.timeOrigin + performance.now();
+const out = (m) => toFrame(Object.assign(m, { zd: 's', id }), m.d instanceof ArrayBuffer ? [m.d] : null);
+s.onopen = () => out({ e: 'open' });
+s.onstatus = (st) => out({ e: 'status', s: st });
+s.onmessage = (ev) => out({ e: 'msg', d: ev.data, at: at() });
+s.onclose = (ev) => {
+clearTimeout(c.timer);
+socks.delete(id);
+const err = s.lastError ? { message: s.lastError.message, denied: !!s.lastError.denied, final: !!s.lastError.final } : null;
+if (err && err.denied) boot.forget(d.pub);
+out({ e: 'close', reason: (ev && ev.reason) || '', err });
+};
+return c;
+}
+function reportBuffered(id, c) {
+if (c.timer) return;
+c.timer = setTimeout(() => {
+c.timer = 0;
+const n = c.s.bufferedAmount || 0;
+toFrame({ zd: 's', id, e: 'buf', n, acked: c.acked });
+if (n > 0) reportBuffered(id, c);
+}, 30);
+}
+function startScreen(files, d, sock) {
+return new Promise((resolve, reject) => {
+const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+const f = document.createElement('iframe');
+f.id = 'screen';
+f.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads');
+f.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen; autoplay');
+f.title = d.name;
+f.src = `frame.html#n=${nonce}`;
+let loads = 0;
+f.addEventListener('load', () => {
+if (++loads > 1 && !leaving) location.reload();
 });
+const first = sock && sock.readyState === 1 ? sock : null;
+if (first) {
+adopt(0, first, d);
+for (const ev of boot.pending.splice(0)) toFrame({ zd: 's', id: 0, e: 'msg', d: ev.data, at: performance.timeOrigin + performance.now() });
+}
+boot.sock = null;
+const onReady = (e) => {
+if (e.source !== f.contentWindow || !e.data) return;
+if (e.data.zd === 'pick') return pickAgain();
+if (e.data.zd !== 'ready' || e.data.n !== nonce || port) return;
+const ch = new MessageChannel();
+port = ch.port1;
+port.onmessage = (ev) => fromFrame(ev.data, d, { resolve, reject });
+f.contentWindow.postMessage({
+zd: 'init',
+files,
+store: screenStore(),
+desk: { pub: d.pub, url: d.url, name: d.name },
+hash: boot.hash,
+openTab: boot.openTab,
+open: !!first,
+perm: typeof Notification === 'undefined' ? '' : Notification.permission,
+push: canPush(),
+install: !!boot.installPrompt,
+standalone,
+}, '*', [ch.port2]);
+boot.openTab = null;
+for (const [m, t] of toPort.splice(0)) port.postMessage(m.at ? Object.assign(m, { at: 0 }) : m, t || []);
+toPort = null;
+};
+addEventListener('message', onReady);
+document.body.classList.add('running');
+document.querySelector('meta[name=viewport]')?.setAttribute('content',
+'width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content');
+document.body.append(f);
+fit();
+});
+}
+let leaving = false;
+function pickAgain() {
+leaving = true;
+location.replace(`${location.pathname}?pick`);
+}
+let frameInsets = null;
+function fit() {
+const f = $('#screen');
+if (!f) return;
+const probe = Object.assign(document.createElement('div'), { style: 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)' });
+document.body.append(probe);
+const cs = getComputedStyle(probe);
+const own = { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+probe.remove();
+const got = frameInsets || own;
+const t = Math.max(0, own.t - got.t), r = Math.max(0, own.r - got.r), b = Math.max(0, own.b - got.b), l = Math.max(0, own.l - got.l);
+Object.assign(f.style, { top: `${t}px`, left: `${l}px`, width: `calc(100% - ${l + r}px)`, height: `calc(100% - ${t + b}px)` });
+}
+addEventListener('resize', fit);
+addEventListener('orientationchange', fit);
+const canPush = () => isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
+const gestureNow = () => !navigator.userActivation || navigator.userActivation.isActive;
+async function withTap(msg, yes, fn) {
+if (gestureNow()) {
+try { return await fn(); } catch (e) { if (e && e.name !== 'NotAllowedError') throw e; }
+}
+return new Promise((resolve, reject) => {
+sheet({ msg, yes, no: '취소', onYes: () => fn().then(resolve, reject), onNo: () => reject(Object.assign(new Error('취소했어요'), { code: 'cancel' })) });
+});
+}
+function sheet({ msg, field = null, yes, no, onYes, onNo, keep = false }) {
+const box = $('#sheet');
+$('#sheet-msg').textContent = msg;
+const input = $('#sheet-field');
+input.hidden = field === null;
+input.value = field || '';
+const y = $('#sheet-yes');
+const n = $('#sheet-no');
+y.textContent = yes;
+n.textContent = no;
+y.onclick = () => { if (!keep) box.hidden = true; onYes && onYes(); };
+n.onclick = () => { box.hidden = true; onNo && onNo(); };
+box.hidden = false;
+}
+async function pushRegistration(pub) {
+const reg = await navigator.serviceWorker.register('sw.js', { scope: `push/${pub}/` });
+const w = reg.installing || reg.waiting;
+if (!reg.active && w) {
+await new Promise((res, rej) => {
+const t = setTimeout(() => rej(new Error('service worker')), 10000);
+w.addEventListener('statechange', () => { if (w.state === 'activated') { clearTimeout(t); res(); } });
+});
+}
+return reg;
+}
+async function pushSub(pub) {
+try {
+const reg = await navigator.serviceWorker.getRegistration(`push/${pub}/`);
+return (reg && (await reg.pushManager.getSubscription())) || null;
+} catch { return null; }
+}
+const b64urlBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const sameBytes = (a, b) => a && b && a.byteLength === b.byteLength && new Uint8Array(a).every((x, i) => x === b[i]);
+const subInfo = (sub) => (sub ? { endpoint: sub.endpoint, json: sub.toJSON() } : null);
+async function push(m, d) {
+if (!canPush()) throw new Error('이 브라우저는 알림을 받을 수 없어요.');
+if (m.what === 'state') return subInfo(await pushSub(d.pub));
+if (m.what === 'off') {
+const sub = await pushSub(d.pub);
+if (sub) await sub.unsubscribe();
+return null;
+}
+if (m.what !== 'on' || typeof m.key !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(m.key)) throw new Error('잘못된 요청이에요');
+const key = b64urlBytes(m.key);
+return withTap('이 기기로 알림을 받으려면 아래 버튼을 눌러 주세요.', '알림 켜기', async () => {
+const p = await Notification.requestPermission();
+if (p === 'default') throw Object.assign(new Error('알림 허용을 받지 못했어요'), { name: 'NotAllowedError' });
+if (p !== 'granted') throw Object.assign(new Error('denied'), { code: 'denied' });
+const reg = await pushRegistration(d.pub);
+let sub = await reg.pushManager.getSubscription();
+if (sub && !sameBytes(sub.options.applicationServerKey, key)) { await sub.unsubscribe(); sub = null; }
+sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+toFrame({ zd: 'perm', perm: Notification.permission });
+return subInfo(sub);
+});
+}
+const notes = new Map();
+async function fromFrame(m, d, started) {
+if (!m || typeof m !== 'object') return;
+const id = Number.isInteger(m.id) ? m.id : -1;
+switch (m.zd) {
+case 'send': {
+const c = socks.get(id);
+if (!c || !(typeof m.d === 'string' || m.d instanceof ArrayBuffer || ArrayBuffer.isView(m.d))) return;
+c.s.send(m.d);
+c.acked++;
+reportBuffered(id, c);
+return;
+}
+case 'connect':
+if (id > 0 && !socks.has(id)) adopt(id, ZDP2P.connect(d.pub, d.url), d);
+return;
+case 'close': socks.get(id)?.s.close(); return;
+case 'check': socks.get(id)?.s.check?.(!!m.moved); return;
+case 'store': screenWrite(m.k, m.v); return;
+case 'webui': if (m.m && typeof m.m === 'object') boot.onWebui(m.m); return;
+case 'pick': pickAgain(); return;
+case 'move': {
+const sk = load('zd-sk');
+if (!sk) return;
+const link = `${location.origin}${location.pathname}#k=${sk}&d=${d.pub}&u=${d.url}`;
+sheet({
+msg: '이 링크를 복사해서 홈 화면 앱에 붙여넣어 주세요. 이 기기의 연결 열쇠가 들어 있으니 다른 곳에 보내지 마세요.',
+field: link, yes: '복사', no: '닫기', keep: true,
+onYes: async () => {
+let ok = true;
+try { await navigator.clipboard.writeText(link); } catch {
+const f = $('#sheet-field');
+f.select();
+try { ok = document.execCommand('copy'); } catch { ok = false; }
+}
+$('#sheet-msg').textContent = ok ? '복사했어요. 홈 화면의 DeskDoc을 열어 붙여넣어 주세요.' : '복사하지 못했어요. 아래 링크를 길게 눌러 복사해 주세요.';
+},
+});
+return;
+}
+case 'notify': {
+if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+try {
+const n = new Notification(String(m.title).slice(0, 200), { body: String(m.body).slice(0, 1000), tag: String(m.tag).slice(0, 100) || undefined, icon: 'icons/icon-192.png' });
+notes.set(m.nid, n);
+if (notes.size > 50) notes.delete(notes.keys().next().value);
+n.onclick = () => { focus(); notes.delete(m.nid); toFrame({ zd: 'notify_click', nid: m.nid }); n.close(); };
+} catch {}
+return;
+}
+case 'notify_close': notes.get(m.nid)?.close(); notes.delete(m.nid); return;
+case 'insets':
+frameInsets = { t: +m.t || 0, r: +m.r || 0, b: +m.b || 0, l: +m.l || 0 };
+fit();
+return;
+case 'color':
+if (typeof m.c === 'string' && /^#[0-9a-fA-F]{3,8}$|^rgb/.test(m.c)) {
+document.querySelector('meta[name="theme-color"]')?.setAttribute('content', m.c);
+document.body.style.background = m.c;
+}
+return;
+case 'started': started.resolve(); return;
+case 'failed': started.reject(new Error(String(m.msg || ''))); return;
+case 'ask': {
+const rid = m.rid;
+const reply = (ok, v, err) => toFrame({ zd: 're', rid, ok, v, err: err && err.message, code: err && err.code });
+try {
+if (m.op === 'perm') {
+if (typeof Notification === 'undefined') return reply(true, 'denied');
+const p = gestureNow() ? await Notification.requestPermission() : Notification.permission;
+return reply(true, p);
+}
+if (m.op === 'install') {
+const p = boot.installPrompt;
+boot.installPrompt = null;
+if (!p) return reply(true, { outcome: 'dismissed' });
+await p.prompt();
+return reply(true, await p.userChoice);
+}
+if (m.op === 'push') return reply(true, await push(m, d));
+reply(false, null, new Error('unknown'));
+} catch (e) {
+reply(false, null, e);
+}
+return;
+}
 }
 }
 function openFrom(pub, tab) {
 const d = desks().find((x) => x.pub === pub);
 if (!d) return;
-if (boot.desk && boot.desk.pub === pub && boot.onOpen) {
-if (tab !== null) boot.onOpen(tab);
+if (boot.desk && boot.desk.pub === pub && boot.hash) {
+if (tab !== null) toFrame({ zd: 'open', tab });
 return;
 }
 if (boot.hash) {
@@ -267,7 +526,7 @@ let started = false;
 let asked = false;
 const receive = receiver(async (hash, got) => {
 if (gen !== attempt) return;
-const files = got || (await readCache(hash));
+const files = got || (await readCache(d.pub, hash));
 if (!files || !files['index.html']) {
 if (!got && !asked) { asked = true; sock.send(JSON.stringify({ t: 'webui', have: '' })); return; }
 screen({ msg: `${d.name}에서 화면을 받지 못했어요`, retry: true, other: others });
@@ -277,18 +536,21 @@ return;
 }
 if (got) {
 store(`zd-webui-${d.pub}`, hash);
-await writeCache(hash, got);
+await writeCache(d.pub, hash, got);
 }
+if (gen !== attempt) return;
 started = true;
 boot.hash = hash;
 boot.desk = d;
 try {
-await run(files);
+await startScreen(files, d, sock);
 } catch (e) {
 store(`zd-webui-${d.pub}`, null);
 const again = Object.assign(document.createElement('button'), { type: 'button', textContent: '다시 불러오기' });
 again.onclick = () => location.reload();
-document.body.replaceChildren(Object.assign(document.createElement('p'), { textContent: `화면을 띄우지 못했어요: ${e.message}` }), again);
+$('#screen')?.remove();
+document.body.classList.remove('running');
+$('#boot').replaceChildren(Object.assign(document.createElement('p'), { textContent: `화면을 띄우지 못했어요: ${e.message}` }), again);
 }
 });
 sock.onstatus = (s) => { if (gen === attempt && !started) screen({ msg: `${d.name}에 연결하는 중…\n\n${s}`, other: others }); };
@@ -296,7 +558,7 @@ sock.onopen = async () => {
 if (gen !== attempt) return;
 screen({ msg: `${d.name}: 화면 받는 중…` });
 const have = load(`zd-webui-${d.pub}`) || '';
-sock.send(JSON.stringify({ t: 'webui', have: (await readCache(have)) ? have : '' }));
+sock.send(JSON.stringify({ t: 'webui', have: (await readCache(d.pub, have)) ? have : '' }));
 };
 sock.onmessage = (ev) => {
 if (!started && typeof ev.data === 'string') {
@@ -339,7 +601,7 @@ again ||= receiver(async (hash, got) => {
 again = null;
 if (!got || hash === boot.hash || !boot.desk) return;
 store(`zd-webui-${boot.desk.pub}`, hash);
-await writeCache(hash, got);
+await writeCache(boot.desk.pub, hash, got);
 location.reload();
 });
 again(m);
