@@ -35,6 +35,7 @@ return s;
 }
 const socks = new Map();
 let nextId = 1;
+let onPop = null;
 const lag = new Float64Array(4096);
 let lagN = 0;
 const now = () => performance.timeOrigin + performance.now();
@@ -90,6 +91,8 @@ if (m.ok) w.resolve(m.v);
 else w.reject(Object.assign(new Error(m.err || 'failed'), { code: m.code || '' }));
 } else if (m.zd === 'open') {
 if (window.ZDBOOT.onOpen && Number.isInteger(m.tab)) window.ZDBOOT.onOpen(m.tab);
+} else if (m.zd === 'pop') {
+if (onPop) onPop(m.state);
 } else if (m.zd === 'perm') {
 perm = m.perm;
 } else if (m.zd === 'notify_click') {
@@ -138,6 +141,39 @@ define(window, 'matchMedia', (q) => (/display-mode:\s*standalone/.test(q)
 ? { matches: !!init.standalone, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }
 : mm(q)));
 if (init.standalone) define(navigator, 'standalone', true);
+const H = window.history;
+let hstate = init.hist === undefined ? null : init.hist;
+const copy = (v) => (v == null ? null : typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
+define(H, 'pushState', (state) => { hstate = copy(state); post({ zd: 'hist', op: 'push', state: hstate }); });
+define(H, 'replaceState', (state) => { hstate = copy(state); post({ zd: 'hist', op: 'replace', state: hstate }); });
+define(H, 'back', () => post({ zd: 'hist', op: 'go', n: -1 }));
+define(H, 'forward', () => post({ zd: 'hist', op: 'go', n: 1 }));
+define(H, 'go', (n) => post({ zd: 'hist', op: 'go', n: Math.trunc(Number(n) || 0) }));
+try { Object.defineProperty(H, 'state', { get: () => hstate, configurable: true }); } catch {}
+onPop = (state) => {
+hstate = state === undefined ? null : state;
+dispatchEvent(new PopStateEvent('popstate', { state: hstate }));
+};
+addEventListener('click', (e) => {
+const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
+if (!a || e.defaultPrevented || a.hasAttribute('download')) return;
+const target = (a.getAttribute('target') || '').toLowerCase();
+if (target && target !== '_self' && target !== '_top' && target !== '_parent') return;
+const href = a.getAttribute('href');
+if (href.startsWith('#')) {
+e.preventDefault();
+let id = href.slice(1);
+try { id = decodeURIComponent(id); } catch {}
+if (id) (document.getElementById(id) || document.getElementsByName(id)[0])?.scrollIntoView();
+return;
+}
+let url;
+try { url = new URL(href, location.href); } catch { return; }
+if (!/^(https?|blob|data):$/.test(url.protocol)) return;
+e.preventDefault();
+if (url.href.split('#')[0] !== location.href.split('#')[0]) open(url.href, '_blank', 'noopener');
+});
+addEventListener('submit', (e) => { e.preventDefault(); });
 let first = null;
 if (init.open) {
 first = proxy(0);

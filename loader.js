@@ -283,7 +283,7 @@ f.title = d.name;
 f.src = `frame.html#n=${nonce}`;
 let loads = 0;
 f.addEventListener('load', () => {
-if (++loads > 1 && !leaving) location.reload();
+if (++loads > 1 && !leaving) reloadForFrame();
 });
 const first = sock && sock.readyState === 1 ? sock : null;
 if (first) {
@@ -310,6 +310,7 @@ perm: typeof Notification === 'undefined' ? '' : Notification.permission,
 push: canPush(),
 install: !!boot.installPrompt,
 standalone,
+hist: frameState(),
 }, '*', [ch.port2]);
 boot.openTab = null;
 for (const [m, t] of toPort.splice(0)) port.postMessage(m.at ? Object.assign(m, { at: 0 }) : m, t || []);
@@ -322,6 +323,27 @@ document.querySelector('meta[name=viewport]')?.setAttribute('content',
 document.body.append(f);
 fit();
 });
+}
+const frameState = () => (history.state && typeof history.state === 'object' && 'zdFrame' in history.state ? history.state.zdFrame : null);
+addEventListener('popstate', () => { if (port) toFrame({ zd: 'pop', state: frameState() }); });
+function reloadForFrame() {
+const KEY = 'zd-frame-reloads';
+const now = Date.now();
+let times = [];
+try { times = JSON.parse(sessionStorage.getItem(KEY) || '[]').filter((t) => Number.isFinite(t) && now - t < 60000); } catch {}
+if (times.length >= 2) {
+try { sessionStorage.removeItem(KEY); } catch {}
+for (const c of socks.values()) { try { c.s.close(); } catch {} }
+$('#screen')?.remove();
+document.body.classList.remove('running');
+const again = Object.assign(document.createElement('button'), { type: 'button', textContent: '다시 불러오기' });
+again.onclick = () => location.reload();
+$('#boot').replaceChildren(Object.assign(document.createElement('p'), { textContent: '화면이 자꾸 다시 열려서 멈췄어요.' }), again);
+return;
+}
+times.push(now);
+try { sessionStorage.setItem(KEY, JSON.stringify(times)); } catch {}
+location.reload();
 }
 let leaving = false;
 function pickAgain() {
@@ -430,6 +452,11 @@ case 'check': socks.get(id)?.s.check?.(!!m.moved); return;
 case 'store': screenWrite(m.k, m.v); return;
 case 'webui': if (m.m && typeof m.m === 'object') boot.onWebui(m.m); return;
 case 'pick': pickAgain(); return;
+case 'hist':
+if (m.op === 'push') history.pushState({ zdFrame: m.state ?? null }, '');
+else if (m.op === 'replace') history.replaceState({ zdFrame: m.state ?? null }, '');
+else if (m.op === 'go' && Number.isInteger(m.n) && m.n !== 0) history.go(m.n);
+return;
 case 'move': {
 const sk = load('zd-sk');
 if (!sk) return;
