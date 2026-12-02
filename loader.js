@@ -351,6 +351,7 @@ leaving = true;
 location.replace(`${location.pathname}?pick`);
 }
 let frameInsets = null;
+let frameKb = false;
 function fit() {
 const f = $('#screen');
 if (!f) return;
@@ -360,7 +361,7 @@ const cs = getComputedStyle(probe);
 const own = { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
 probe.remove();
 const got = frameInsets || own;
-const t = Math.max(0, own.t - got.t), r = Math.max(0, own.r - got.r), b = Math.max(0, own.b - got.b), l = Math.max(0, own.l - got.l);
+const t = Math.max(0, own.t - got.t), r = Math.max(0, own.r - got.r), b = frameKb ? 0 : Math.max(0, own.b - got.b), l = Math.max(0, own.l - got.l);
 Object.assign(f.style, { top: `${t}px`, left: `${l}px`, width: `calc(100% - ${l + r}px)`, height: `calc(100% - ${t + b}px)` });
 }
 addEventListener('resize', fit);
@@ -489,6 +490,10 @@ return;
 case 'notify_close': notes.get(m.nid)?.close(); notes.delete(m.nid); return;
 case 'insets':
 frameInsets = { t: +m.t || 0, r: +m.r || 0, b: +m.b || 0, l: +m.l || 0 };
+fit();
+return;
+case 'kb':
+frameKb = !!m.on;
 fit();
 return;
 case 'color':

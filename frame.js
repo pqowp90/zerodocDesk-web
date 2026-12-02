@@ -174,6 +174,17 @@ e.preventDefault();
 if (url.href.split('#')[0] !== location.href.split('#')[0]) open(url.href, '_blank', 'noopener');
 });
 addEventListener('submit', (e) => { e.preventDefault(); });
+if (matchMedia('(pointer: coarse)').matches) {
+const field = (e) => !!e && (e.isContentEditable || e.tagName === 'TEXTAREA'
+|| (e.tagName === 'INPUT' && !/^(button|checkbox|radio|range|color|file|image|reset|submit|hidden)$/i.test(e.type)));
+let kb = false;
+const sync = () => {
+const on = field(document.activeElement);
+if (on !== kb) { kb = on; post({ zd: 'kb', on }); }
+};
+addEventListener('focusin', sync);
+addEventListener('focusout', () => setTimeout(sync));
+}
 let first = null;
 if (init.open) {
 first = proxy(0);
