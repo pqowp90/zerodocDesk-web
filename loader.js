@@ -366,6 +366,13 @@ Object.assign(f.style, { top: `${t}px`, left: `${l}px`, width: `calc(100% - ${l 
 }
 addEventListener('resize', fit);
 addEventListener('orientationchange', fit);
+function settleScroll() {
+if (frameKb || !document.body.classList.contains('running')) return;
+const s = document.scrollingElement;
+if (s && (s.scrollTop || s.scrollLeft)) s.scrollTo(0, 0);
+}
+window.visualViewport?.addEventListener('resize', settleScroll);
+addEventListener('scroll', settleScroll);
 const canPush = () => isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
 const gestureNow = () => !navigator.userActivation || navigator.userActivation.isActive;
 async function withTap(msg, yes, fn) {
@@ -495,6 +502,7 @@ return;
 case 'kb':
 frameKb = !!m.on;
 fit();
+settleScroll();
 return;
 case 'color':
 if (typeof m.c === 'string' && /^#[0-9a-fA-F]{3,8}$|^rgb/.test(m.c)) {
