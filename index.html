@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss: ws://localhost:8799 ws://127.0.0.1:8799 https://accounts.zerodoc.kr http://localhost:8799 http://127.0.0.1:8799; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' https://deskdoc-tool.zelodoc08.workers.dev http://localhost:8797; media-src 'self' blob:; connect-src 'self' wss: ws://localhost:8799 ws://127.0.0.1:8799 https://accounts.zerodoc.kr http://localhost:8799 http://127.0.0.1:8799; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>DeskDoc</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -48,6 +48,7 @@
 </div>
 <script src="ask.js"></script>
 <script src="p2p.js"></script>
+<script src="page.js"></script>
 <script src="loader.js"></script>
 </body>
 </html>

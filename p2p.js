@@ -259,6 +259,7 @@ sock.onclose && sock.onclose({ reason: reason || '' });
 sock.send = (s) => { if (dc && dc.readyState === 'open') dc.send(s); };
 Object.defineProperty(sock, 'bufferedAmount', { get: () => (dc ? dc.bufferedAmount : 0) });
 sock.close = () => fin('closed');
+sock.channel = (label) => (pc && sock.readyState === 1 ? pc.createDataChannel(label, { ordered: true }) : null);
 sock.started = Date.now();
 const healthy = () => !!pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
 let lostTimer = 0;

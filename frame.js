@@ -215,6 +215,7 @@ forget() {},
 onWebui: (m) => post({ zd: 'webui', m }),
 pick: () => post({ zd: 'pick' }),
 move: () => post({ zd: 'move' }),
+page: (port, title) => post({ zd: 'page', port, title }),
 pushApi: init.push ? {
 state: () => ask('push', { what: 'state' }),
 on: (key) => ask('push', { what: 'on', key }),

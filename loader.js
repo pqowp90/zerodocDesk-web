@@ -325,7 +325,7 @@ fit();
 });
 }
 const frameState = () => (history.state && typeof history.state === 'object' && 'zdFrame' in history.state ? history.state.zdFrame : null);
-addEventListener('popstate', () => { if (port) toFrame({ zd: 'pop', state: frameState() }); });
+addEventListener('popstate', () => { if (!window.ZDPAGE.popped() && port) toFrame({ zd: 'pop', state: frameState() }); });
 function reloadForFrame() {
 const KEY = 'zd-frame-reloads';
 const now = Date.now();
@@ -460,6 +460,10 @@ case 'check': socks.get(id)?.s.check?.(!!m.moved); return;
 case 'store': screenWrite(m.k, m.v); return;
 case 'webui': if (m.m && typeof m.m === 'object') boot.onWebui(m.m); return;
 case 'pick': pickAgain(); return;
+case 'page': window.ZDPAGE.show(m.port, m.title, (label) => {
+const c = [...socks.values()].find((x) => x.s.readyState === 1 && x.s.channel);
+return c ? c.s.channel(label) : null;
+}); return;
 case 'hist':
 if (m.op === 'push') history.pushState({ zdFrame: m.state ?? null }, '');
 else if (m.op === 'replace') history.replaceState({ zdFrame: m.state ?? null }, '');
