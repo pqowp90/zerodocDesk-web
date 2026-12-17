@@ -362,16 +362,18 @@ const own = { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) 
 probe.remove();
 const got = frameInsets || own;
 const t = Math.max(0, own.t - got.t), r = Math.max(0, own.r - got.r), b = frameKb ? 0 : Math.max(0, own.b - got.b), l = Math.max(0, own.l - got.l);
-Object.assign(f.style, { top: `${t}px`, left: `${l}px`, width: `calc(100% - ${l + r}px)`, height: `calc(100% - ${t + b}px)` });
+const vh = window.visualViewport ? `${visualViewport.height}px` : '100%';
+Object.assign(f.style, { top: `${t}px`, left: `${l}px`, width: `calc(100% - ${l + r}px)`, height: `calc(${vh} - ${t + b}px)` });
 }
 addEventListener('resize', fit);
 addEventListener('orientationchange', fit);
 function settleScroll() {
-if (frameKb || !document.body.classList.contains('running')) return;
+if (!document.body.classList.contains('running')) return;
 const s = document.scrollingElement;
 if (s && (s.scrollTop || s.scrollLeft)) s.scrollTo(0, 0);
 }
-window.visualViewport?.addEventListener('resize', settleScroll);
+window.visualViewport?.addEventListener('resize', () => { fit(); settleScroll(); });
+window.visualViewport?.addEventListener('scroll', settleScroll);
 addEventListener('scroll', settleScroll);
 const canPush = () => isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
 const gestureNow = () => !navigator.userActivation || navigator.userActivation.isActive;
@@ -506,7 +508,6 @@ return;
 case 'kb':
 frameKb = !!m.on;
 fit();
-settleScroll();
 return;
 case 'color':
 if (typeof m.c === 'string' && /^#[0-9a-fA-F]{3,8}$|^rgb/.test(m.c)) {
